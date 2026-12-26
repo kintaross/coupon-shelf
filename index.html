@@ -739,6 +739,23 @@
   function apiPost(body, timeoutMs) {
     return fetchJson(GAS_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify(body) }, timeoutMs);
   }
+  // claim / return 用の再送。busy・conflict・通信失敗のときだけ、600ms 間隔で最大 3 回まで再送する（初回＋再送3回）。
+  // どちらもサーバー側が冪等（claim は同じ冪等キー、return は claimId）なので、再送しても二重処理にはならない。
+  var RETRY_MAX = 3, RETRY_GAP_MS = 600;
+  function postRetrying(body, timeoutMs) {
+    var retries = 0;
+    function go() {
+      return apiPost(body, timeoutMs).then(function (r) {
+        if (!r.ok && (r.code === 'busy' || r.code === 'conflict') && retries < RETRY_MAX) { retries++; return sleep(RETRY_GAP_MS).then(go); }
+        return r;
+      }, function (e) {
+        if (retries >= RETRY_MAX) throw e;
+        retries++;
+        return sleep(RETRY_GAP_MS).then(go);
+      });
+    }
+    return go();
+  }
 
   var api = {
     list: function () { return apiGet({ action: 'list', token: getToken() }); },
@@ -747,38 +764,14 @@
     image: function (id) { return apiGet({ action: 'image', imageId: id }); },
     // 元のクーポン画像（最大 6MB → base64 で約 8MB）。回線が遅い場合に備えて待ち時間を長めにとる
     origImage: function (claimId) { return apiGet({ action: 'orig_image', token: getToken(), claimId: claimId }, 45000); },
-    // 棚に戻す：サーバー側が冪等なので、通信が届かなかった／混雑の場合は自動で再送する
+    // 棚に戻す：サーバー側が冪等なので、通信が届かなかった／混雑・競合の場合は自動で再送する
     giveBack: function (claimId) {
-      var body = { action: 'return', token: getToken(), claimId: claimId };
-      var attempt = 0;
-      function go() {
-        attempt++;
-        return apiPost(body, 30000).then(function (r) {
-          if (!r.ok && (r.code === 'busy' || r.code === 'conflict') && attempt < 3) return sleep(800 * attempt).then(go);
-          return r;
-        }, function (e) {
-          if (attempt >= 3) throw e;
-          return sleep(1000 * attempt).then(go);
-        });
-      }
-      return go();
+      return postRetrying({ action: 'return', token: getToken(), claimId: claimId }, 30000);
     },
     myIntakes: function () { return apiGet({ action: 'my_intakes', token: getToken() }); },
-    // もらう：通信が届かなかった／混雑で待たされた場合は、同じ冪等キーのまま自動で再送する（2枚取りにはならない）
+    // もらう：通信が届かなかった／混雑・競合の場合は、同じ冪等キーのまま自動で再送する（2枚取りにはならない）
     claim: function (typeKey, name, idem) {
-      var body = { action: 'claim', typeKey: typeKey, name: name, token: getToken(), idem: idem };
-      var attempt = 0;
-      function go() {
-        attempt++;
-        return apiPost(body, 45000).then(function (r) {
-          if (!r.ok && r.code === 'busy' && attempt < 3) return sleep(800 * attempt).then(go);
-          return r;
-        }, function (e) {
-          if (attempt >= 3) throw e;
-          return sleep(1000 * attempt).then(go);
-        });
-      }
-      return go();
+      return postRetrying({ action: 'claim', typeKey: typeKey, name: name, token: getToken(), idem: idem }, 45000);
     },
     intake: function (name, imageBase64, idem) {
       return apiPost({ action: 'intake', name: name, token: getToken(), imageBase64: imageBase64, idem: idem }, 60000);
@@ -1084,11 +1077,7 @@
     var h = '<div class="grab" aria-hidden="true"></div>';
     var e = modal.error;
 
-    if (modal.phase === 'success') {
-      h += '<div class="success">' +
-        '<svg class="check-anim" viewBox="0 0 52 52" aria-hidden="true"><circle class="f" cx="26" cy="26" r="24"/><circle class="c" cx="26" cy="26" r="24"/><path class="k" d="M15 27l7 7 15-16"/></svg>' +
-        '<h2 id="modal-title">お取りしました</h2><p>バーコードを表示します</p></div>';
-    } else if (e === 'sold_out') {
+    if (e === 'sold_out') {
       h += '<h2 id="modal-title">先に取られました</h2>' + summaryHtml(it) +
         '<div class="result neutral"><h3>' + icon('info') + '別の券をどうぞ</h3><p>ひと足先にほかの方がお取りになり、この券はなくなりました。棚にほかの券があればそちらをお選びください。</p></div>' +
         '<div class="actions"><button class="btn block" data-close>棚に戻る</button></div>';
@@ -1151,15 +1140,17 @@
         setRemaining(typeId, r.remaining);
         refreshMine();
         var c = r.coupon || {};
+        // 券画面は claim の応答だけで組み立てる（action=barcode は呼ばない）。
+        // origImageId: 文字列＝元画像あり（orig_image を即取得）／null＝元画像なし（描画バーコードを即表示）／
+        // undefined＝origImageId を返さない旧サーバー（従来どおり orig_image を試す）
         var data = { id: r.claimId, code: String(r.code || ''), name: c.name, store: c.store, expiry: c.expiresOn || null,
-          from: c.from || null, imageId: c.imageId || null, at: Date.parse(r.claimedAt) || Date.now() };
-        // 成功のチェック → シートを下げる → バーコード画面がせり上がる
-        modal.phase = 'success'; renderModal();
-        setTimeout(function () {
-          showBarcode(r.claimId, true, data);
-          hideLayer($('modal'), function () { unfitSheet(); modal.phase = 'done'; });
-          if (r.replay) toast('先ほどお取りいただいた券を表示しています');
-        }, REDUCED ? 500 : 950);
+          from: c.from || null, imageId: c.imageId || null, at: Date.parse(r.claimedAt) || Date.now(),
+          noOrig: r.origImageId === null };
+        // 演出用の待ちは入れず、すぐにシートを下げて券画面を出す（券画面にも「お取りしました」の表示がある）
+        modal.phase = 'done';
+        showBarcode(r.claimId, true, data);
+        hideLayer($('modal'), function () { unfitSheet(); });
+        if (r.replay) toast('先ほどお取りいただいた券を表示しています');
         return;
       }
       modal.error = r.code || 'error';
@@ -1246,7 +1237,7 @@
     }
     var value = barValue(c.code || '');
     return '<div class="bc-box">' + (value ? code128svg(value, value) : '') + '<div class="bc-num">' + esc(shownNumber(c.code || '')) + '</div></div>' +
-      '<p class="orig-hint"><button class="linkbtn" data-origretry>券の画像を読み込み直す</button></p>';
+      (c.noOrig ? '' : '<p class="orig-hint"><button class="linkbtn" data-origretry>券の画像を読み込み直す</button></p>');
   }
 
   function paintBarcode(c, fresh, orig) {
@@ -1274,6 +1265,7 @@
 
   // 券の情報を出してから、元画像を読み込む（読み込み中はスピナー。取れなければ描画バーコードに切り替え）
   function paintWithOrig(c, fresh, seq) {
+    if (c.noOrig) { paintBarcode(c, fresh, null); return; } // 元画像なしと分かっている券は往復せずに描画バーコード
     paintBarcode(c, fresh, undefined);
     getOrig(c.id).then(function (url) {
       if (seq !== bcSeq) return;
