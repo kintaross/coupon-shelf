@@ -6,6 +6,10 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#1e2a46">
 <title>配布棚</title>
+<!-- 裏での最新化（GAS）を早めるための事前接続。fetch は資格情報なしの CORS なので crossorigin を付ける。
+     GAS の exec は script.googleusercontent.com へリダイレクトして応答するため、そちらにも張っておく -->
+<link rel="preconnect" href="https://script.google.com" crossorigin>
+<link rel="preconnect" href="https://script.googleusercontent.com" crossorigin>
 <script>
   /* ===== 設定（デプロイ時にここだけ差し替える） =====
      GAS_URL: GAS の Web アプリ URL（https://script.google.com/macros/s/……/exec）。
@@ -197,6 +201,9 @@
   .skeleton::after { content: ""; flex: 1; margin: 16px; border-radius: 6px; background: linear-gradient(90deg, #eee9de 0%, #f8f5ef 50%, #eee9de 100%); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
   @keyframes shimmer { 0% { background-position: 200% 0; } 100% { background-position: -200% 0; } }
   .loading-label { font-size: 14px; color: var(--sub); margin: 0 0 8px; display: flex; align-items: center; gap: 8px; }
+  .sync { flex: none; align-self: center; display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: #f7f1e3; opacity: .7; }
+  .sync .spinner { width: 10px; height: 10px; border-width: 1.5px; }
+  .sync[hidden] { display: none; }
   .spinner { width: 16px; height: 16px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; flex: none; }
   @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -460,6 +467,7 @@
         <p class="eyebrow">ご自由にお取りください</p>
         <h1>配布棚</h1>
       </div>
+      <span class="sync" id="list-sync" hidden aria-live="polite"><span class="spinner" aria-hidden="true"></span>更新中</span>
     </div>
     <div class="shelf-art" aria-hidden="true">
       <div class="cans" id="hero-cans"></div>
@@ -533,6 +541,8 @@
   var K_TOKEN   = 'cs_token_v1';   // このブラウザの無作為トークン（わたしの券の鍵）
   var K_NAME    = 'cs_name_v1';    // 入力名の記憶
   var K_PENDING = 'cs_pending_v1'; // 応答が届かなかった「もらう」の冪等キー（同じキーで再送するため）
+  var K_SNAP    = 'shelf_snapshot_v1'; // 棚一覧の前回スナップショット { items, today, savedAt }（items は GAS list 応答と同じ形）
+  var STATIC_LIST_URL = 'list.json';   // 同一オリジンの静的スナップショット { generatedAt, items }
   var K_THUMBS  = 'cs_thumbs_v1';  // ゆずったスクリーンショットの縮小版（この端末の一覧表示用）
 
   var REDUCED = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -971,17 +981,75 @@
     renderChips(); renderShelf(); renderMine(); renderGive();
   }
 
-  var listSeq = 0;
+  /* ----- 棚一覧の即時表示 -----
+     表示元の優先度: GAS（最新） > 端末スナップショット／静的 list.json（新しいほう）。
+     先に手元のスナップショットを出し、GAS の応答が届いたら差し替える。GAS が失敗しても描画済みの一覧は消さない。 */
+  var listMeta = { src: null, at: 0, today: null }; // src: 'snap' | 'static' | 'gas'
+  function fromItem(it) {
+    return { typeKey: it.id, name: it.name, store: it.store, expiresOn: it.expiry, remaining: it.remaining, from: it.from, own: it.own, imageId: it.imageId };
+  }
+  function validItems(a) {
+    return Array.isArray(a) && a.every(function (x) { return x && typeof x === 'object' && typeof x.typeKey === 'string' && x.typeKey; });
+  }
+  function toTime(v) { var t = typeof v === 'number' ? v : Date.parse(v); return isFinite(t) ? t : 0; }
+  function setSync(on) { var el = $('list-sync'); if (el) el.hidden = !on; }
+  function saveSnapshot() {
+    if (!state.items) return;
+    save(K_SNAP, { items: state.items.map(fromItem), today: listMeta.today, savedAt: Date.now() });
+  }
+  // 手元のデータ（端末スナップショット／list.json）で描く。GAS の結果が届いた後は使わない
+  function applyLocal(raw, src, at, today) {
+    if (listMeta.src === 'gas' || !validItems(raw)) return false;
+    if (listMeta.src && at <= listMeta.at) return false; // すでに出しているほうが新しい
+    var prevOwn = {};
+    (state.items || []).forEach(function (it) { if (it.own) prevOwn[it.id] = true; });
+    state.items = raw.map(toItem);
+    // list.json は誰のトークンでもない静的データで own を持たない。端末スナップショットで分かっている own を引き継ぐ
+    if (src === 'static') state.items.forEach(function (it) { if (prevOwn[it.id]) it.own = true; });
+    listMeta.src = src; listMeta.at = at; listMeta.today = today || null;
+    state.listState = 'ok';
+    renderChips(); renderShelf();
+    return true;
+  }
+  function loadSnapshot() {
+    var s = load(K_SNAP, null);
+    if (s && typeof s === 'object') applyLocal(s.items, 'snap', toTime(s.savedAt), s.today);
+  }
+  function loadStaticList() {
+    if (!window.fetch) return Promise.resolve();
+    return fetchJson(STATIC_LIST_URL, { method: 'GET', cache: 'no-cache' }, 8000).then(function (j) {
+      applyLocal(j.items, 'static', toTime(j.generatedAt), j.today);
+    }, function () { /* 無い・壊れている → GAS の応答を待つ */ });
+  }
+
+  var listSeq = 0, listInFlight = false;
   function refreshList() {
     if (!CONFIGURED) return Promise.resolve();
     var seq = ++listSeq;
-    state.listState = 'loading'; renderShelf();
+    listInFlight = true;
+    // 描画済みの一覧があればそのまま見せ、控えめな「更新中」だけ出す。何もないときだけスケルトン
+    if (!state.items || state.listState !== 'ok') { state.listState = 'loading'; renderShelf(); }
+    setSync(true);
     return api.list().then(function (r) {
       if (seq !== listSeq) return;
-      if (r.ok) { state.items = (r.items || []).map(toItem); state.listState = 'ok'; }
-      else state.listState = r.code === 'closed' ? 'closed' : 'error';
+      listInFlight = false; setSync(false);
+      if (r.ok && validItems(r.items || [])) {
+        state.items = (r.items || []).map(toItem); state.listState = 'ok';
+        listMeta.src = 'gas'; listMeta.at = Date.now(); listMeta.today = r.today || null;
+        saveSnapshot();
+      } else if (r.code === 'closed') {
+        state.listState = 'closed';
+        listMeta.src = 'gas'; listMeta.at = Date.now(); // 後から届く list.json で一覧に戻さない
+        kv.remove(K_SNAP); // 閉じている棚の一覧を次回先に出さない
+      } else if (!(state.items && state.listState === 'ok')) {
+        state.listState = 'error';
+      }
       renderChips(); renderShelf();
-    }, function () { if (seq !== listSeq) return; state.listState = 'error'; renderShelf(); });
+    }, function () {
+      if (seq !== listSeq) return;
+      listInFlight = false; setSync(false);
+      if (!(state.items && state.listState === 'ok')) { state.listState = 'error'; renderShelf(); }
+    });
   }
 
   var mineSeq = 0;
@@ -1000,11 +1068,25 @@
 
   function setRemaining(typeId, n) {
     if (!state.items || typeof n !== 'number') return;
+    var hit = false;
     state.items.forEach(function (it) {
       if (it.id !== typeId) return;
+      hit = true;
       if (n < it.remaining) state.roll = { id: typeId, from: it.remaining };
       it.remaining = n;
     });
+    // 次に開いたときも正しい残数がすぐ出るよう、端末スナップショットも合わせる
+    if (hit && state.listState === 'ok') saveSnapshot();
+    return hit;
+  }
+  // 棚に戻した券の券種を、表示中の一覧から探す（return の応答は typeKey を持たないため、名前・店・期限・出所で照合）。
+  // 一意に決まらない場合は null（その場の更新はせず、続く list の取り直しに任せる）
+  function typeIdOfClaim(c) {
+    if (!c || !state.items) return null;
+    var m = state.items.filter(function (it) {
+      return it.name === c.name && it.store === c.store && (it.expiry || null) === (c.expiry || null) && (it.from || null) === (c.from || null);
+    });
+    return m.length === 1 ? m[0].id : null;
   }
 
   /* ===================== もらう確認モーダル ===================== */
@@ -1138,6 +1220,8 @@
       if (!(r && !r.ok && (r.code === 'busy' || r.code === 'error'))) kv.remove(K_PENDING);
       if (r.ok) {
         setRemaining(typeId, r.remaining);
+        // 取得前に出した list がまだ戻っていなければ、その古い残数で上書きされないよう取り直す
+        if (listInFlight) refreshList();
         refreshMine();
         var c = r.coupon || {};
         // 券画面は claim の応答だけで組み立てる（action=barcode は呼ばない）。
@@ -1357,10 +1441,15 @@
   }
   function confirmReturn() {
     if (ret.busy) return;
-    var claimId = ret.claimId, from = ret.from;
+    var claimId = ret.claimId, from = ret.from, info = ret.info;
     ret.busy = true; ret.error = null; renderReturn();
     api.giveBack(claimId).then(function (r) {
       ret.busy = false;
+      if (r.ok && typeof r.remaining === 'number') {
+        // 応答の残数で、表示中の一覧と端末スナップショットをその場で更新（続く refreshList で最新化もする）
+        var tid = typeIdOfClaim(info);
+        if (tid && setRemaining(tid, r.remaining)) renderShelf();
+      }
       if (r.ok || r.code === 'not_found') {
         // not_found＝この端末の券としてはもう残っていない（別の画面で戻し済み等）。一覧を取り直して合わせる
         dropOrig(claimId);
@@ -1597,7 +1686,11 @@
     render();
     return;
   }
+  // 1) 端末スナップショットがあれば同期的に即描画 → 2) 静的 list.json（より新しければ差し替え）
+  // → 3) 並行して GAS の list で最新化。スナップショットも list.json も無いときだけスケルトンが出る
+  loadSnapshot();
   render();
+  loadStaticList();
   refreshList();
   refreshMine();
   refreshGives();
