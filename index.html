@@ -350,7 +350,8 @@
     position: absolute; inset: 0; top: 0; left: 0; width: 100%; height: 100%; margin: 0; padding: 0;
     opacity: 0; cursor: pointer; z-index: 2; font-size: 0; -webkit-appearance: none; appearance: none;
   }
-  .drop-input:disabled { cursor: default; }
+  /* 無効時はタップを入力ではなく領域（#give-drop）で受け、名前入力への案内を出す */
+  .drop-input:disabled { cursor: default; pointer-events: none; }
   .drop > :not(.drop-input) { pointer-events: none; }
   .drop-line { font-size: 12px; color: var(--mute); margin: 8px 0 0; text-align: center; }
   .drop {
@@ -1511,6 +1512,10 @@
 
   // LINE内ブラウザ（UA に "Line/" を含む）でのみ、写真が選べないときの案内を出す
   var IS_LINE = /Line\//.test(navigator.userAgent || '');
+  // 名前未入力のままドロップ領域をタップしたときの案内（再描画でも保つ）
+  var giveNameErr = false;
+  var GIVE_NAME_HINT = '初回だけ入力してください。次回からは不要です。';
+  var GIVE_NAME_ERR = 'まずお名前を入力してください';
 
   function dropHtml(disabled) {
     // 入力要素を領域全体にかぶせ、タップが label を介さず直接 input に当たるようにする
@@ -1534,7 +1539,7 @@
       if (!name) {
         h += '<div class="field"><label for="give-name">お名前</label>' +
           '<input id="give-name" type="text" autocomplete="nickname" maxlength="20" placeholder="例：たろう">' +
-          '<p class="hint">初回だけ入力してください。次回からは不要です。</p></div>';
+          (giveNameErr ? '<p class="err" id="give-name-msg" role="alert">' + GIVE_NAME_ERR + '</p>' : '<p class="hint" id="give-name-msg">' + GIVE_NAME_HINT + '</p>') + '</div>';
       } else h += giverLine;
       if (intake.phase === 'error') {
         h += '<div class="result"><h3>' + icon('alert') + esc(intake.msg) + '</h3><p>' + esc(intake.sub || '券名・期限・バーコードが画面に収まったスクリーンショットを選び直してください。') + '</p>' +
@@ -1646,6 +1651,14 @@
     if (v === 'give') refreshGives();
   }
   document.addEventListener('click', function (ev) {
+    // 名前未入力でドロップ領域をタップ → 名前欄へ誘導（入力は disabled なので領域がタップを受ける）
+    var drop = ev.target.closest('#give-drop');
+    if (drop && drop.classList.contains('disabled') && $('give-name')) {
+      giveNameErr = true; renderGive();
+      var gn = $('give-name');
+      if (gn) { gn.scrollIntoView({ block: 'center', behavior: 'smooth' }); gn.focus({ preventScroll: true }); }
+      return;
+    }
     var el = ev.target.closest('button'); if (!el) return;
     if (el.dataset.view) { switchView(el.dataset.view); return; }
     if (el.dataset.store) { state.store = el.dataset.store; renderChips(); renderShelf(); return; }
@@ -1678,6 +1691,10 @@
     var on = !!ev.target.value.trim();
     $('give-drop').classList.toggle('disabled', !on);
     $('give-file').disabled = !on;
+    if (on && giveNameErr) {
+      giveNameErr = false;
+      var m = $('give-name-msg'); if (m) { m.className = 'hint'; m.removeAttribute('role'); m.textContent = GIVE_NAME_HINT; }
+    }
   });
   $('modal').addEventListener('click', function (ev) { if (ev.target === $('modal')) closeModal(); });
   $('rconfirm').addEventListener('click', function (ev) { if (ev.target === $('rconfirm')) closeReturn(); });
