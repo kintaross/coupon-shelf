@@ -344,8 +344,17 @@
   .item-photo svg { width: 84px; height: 84px; display: block; }
 
   /* ===== ゆずる（スクリーンショットだけの受付） ===== */
-  .vh { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
+  /* ファイル入力はドロップ領域いっぱいに透明でかぶせ、タップを入力要素そのものに直接当てる
+     （LINE内ブラウザ等の WebView は label 経由や 1px の隠し入力への間接タップで選択画面を開かないことがある） */
+  .drop-input {
+    position: absolute; inset: 0; top: 0; left: 0; width: 100%; height: 100%; margin: 0; padding: 0;
+    opacity: 0; cursor: pointer; z-index: 2; font-size: 0; -webkit-appearance: none; appearance: none;
+  }
+  .drop-input:disabled { cursor: default; }
+  .drop > :not(.drop-input) { pointer-events: none; }
+  .drop-line { font-size: 12px; color: var(--mute); margin: 8px 0 0; text-align: center; }
   .drop {
+    position: relative; overflow: hidden;
     width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center;
     min-height: 220px; padding: 24px 16px; border: 2px dashed var(--line-strong); border-radius: 16px;
     background: var(--surface); cursor: pointer; transition: border-color .15s, background-color .15s, transform .12s;
@@ -1500,11 +1509,16 @@
 
   var intake = { phase: 'idle', previewUrl: null, seq: 0, msg: '', idem: null, file: null };
 
+  // LINE内ブラウザ（UA に "Line/" を含む）でのみ、写真が選べないときの案内を出す
+  var IS_LINE = /Line\//.test(navigator.userAgent || '');
+
   function dropHtml(disabled) {
-    return '<label class="drop' + (disabled ? ' disabled' : '') + '" id="give-drop">' +
-      '<input type="file" id="give-file" accept="image/*" class="vh"' + (disabled ? ' disabled' : '') + '>' +
+    // 入力要素を領域全体にかぶせ、タップが label を介さず直接 input に当たるようにする
+    return '<div class="drop' + (disabled ? ' disabled' : '') + '" id="give-drop">' +
+      '<input type="file" id="give-file" accept="image/*" class="drop-input" aria-label="スクリーンショットを選ぶ"' + (disabled ? ' disabled' : '') + '>' +
       '<span class="drop-ic">' + icon('image') + '</span><b>スクリーンショットを選ぶ</b>' +
-      '<span class="drop-sub">クーポン画面のスクリーンショットを1枚だけ</span></label>';
+      '<span class="drop-sub">クーポン画面のスクリーンショットを1枚だけ</span></div>' +
+      (IS_LINE ? '<p class="drop-line">写真が選べないときは、右上のメニューから「ブラウザで開く」をお試しください</p>' : '');
   }
 
   function renderGive() {
