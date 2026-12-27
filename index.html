@@ -257,6 +257,15 @@
   .field .err { font-size: 12px; color: var(--warn); margin: 8px 0 0; font-weight: 700; }
   .name-fixed { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: var(--tap); padding: 0 0 0 16px; border: 1px solid var(--line); border-radius: 10px; }
   .name-fixed span { font-weight: 700; min-width: 0; overflow-wrap: anywhere; padding: 8px 0; } /* 長い名前も欠けずに折り返す */
+  /* 名前の変更：入力欄＋保存ボタンを横並び */
+  .name-edit { display: flex; gap: 8px; align-items: stretch; }
+  .field .name-edit input { flex: 1 1 auto; width: auto; min-width: 0; }
+  .name-edit .btn { flex: none; padding: 0 16px; }
+  .giver-line .linkbtn { padding: 0 8px; min-height: 40px; font-size: 13px; flex: none; }
+  .giver-line span { min-width: 0; overflow-wrap: anywhere; }
+  /* もらう：応答待ち・失敗時の券画面 */
+  .bc-fail { margin-top: 16px; }
+  .bc-fail .actions { margin-top: 16px; }
   .caution { display: flex; gap: 8px; align-items: flex-start; font-size: 14px; color: var(--text); background: #fbf3df; border-radius: 10px; padding: 16px; margin: 0 0 16px; }
   .caution svg { margin-top: 3px; color: #a3741c; }
   .actions { display: flex; flex-direction: column; gap: 8px; }
@@ -1131,6 +1140,7 @@
 
   function openModal(typeId) {
     if (!itemOf(typeId)) return;
+    if (claimFlight) { toast('ひとつ前の券をお取りしています。少しお待ちください'); return; }
     // 前回、応答が届かないまま終わった同じ券種の「もらう」があれば、その冪等キーを使い回す
     var pend = load(K_PENDING, null);
     var idem = pend && pend.typeKey === typeId && pend.idem ? pend.idem : uuid();
@@ -1155,9 +1165,11 @@
 
   function nameBlockHtml(saved) {
     if (modal.editingName) {
-      return '<div class="field"><label for="name-input">お名前</label>' +
-        '<input id="name-input" type="text" inputmode="text" autocomplete="nickname" maxlength="20" placeholder="例：たろう" value="' + esc(saved) + '"' + (modal.busy ? ' disabled' : '') + '>' +
-        (modal.nameErr ? '<p class="err">お名前を入れてください</p>' : '<p class="hint">ニックネームで構いません。次回からは入力不要です。</p>') + '</div>';
+      var input = '<input id="name-input" type="text" inputmode="text" autocomplete="nickname" maxlength="20" placeholder="例：たろう" value="' + esc(saved) + '"' + (modal.busy ? ' disabled' : '') + '>';
+      // 保存済みの名前を変更するときだけ「保存」ボタンを添える（初回入力は従来どおり「もらう」で確定）
+      if (saved) input = '<div class="name-edit">' + input + '<button class="btn ghost" data-savename' + (modal.busy ? ' disabled' : '') + '>保存</button></div>';
+      return '<div class="field"><label for="name-input">お名前</label>' + input +
+        (modal.nameErr ? '<p class="err" role="alert">お名前を入れてください</p>' : '<p class="hint">ニックネームで構いません。次回からは入力不要です。</p>') + '</div>';
     }
     return '<div class="field"><label>お名前</label><div class="name-fixed"><span>' + esc(saved) + '</span>' +
       '<button class="linkbtn" data-editname' + (modal.busy ? ' disabled' : '') + '>変更</button></div></div>';
@@ -1220,14 +1232,22 @@
       name = load(K_NAME, '');
     }
     modal.busy = true; modal.nameErr = false; modal.editingName = false;
-    renderModal();
+    renderModal(); // 閉じるまでの間もボタンは無効（二重タップ防止）
     renderGive(); // 名前の記憶は「ゆずる」の登録者名と共通
     var typeId = modal.typeId, idem = modal.idemKey;
+    var it = itemOf(typeId) || { id: typeId, name: '', store: '', expiry: null };
     // 応答を受け取るまでは「送ったかもしれない」状態として冪等キーを残す（閉じて開き直しても同じキーで再送）
     save(K_PENDING, { typeKey: typeId, idem: idem });
+    claimFlight = typeId;
+    // 応答を待たずに券画面へ。券名・店名・期限は一覧データで先に描き、券の画像部分だけ「取得しています…」
+    modal.phase = 'done';
+    var seq = showClaimPending(it);
+    hideLayer($('modal'), function () { unfitSheet(); });
     api.claim(typeId, name, idem).then(function (r) {
+      claimFlight = null;
       modal.busy = false;
       if (!(r && !r.ok && (r.code === 'busy' || r.code === 'error'))) kv.remove(K_PENDING);
+      var onScreen = seq === bcSeq && !$('barcode').hidden;
       if (r.ok) {
         setRemaining(typeId, r.remaining);
         // 取得前に出した list がまだ戻っていなければ、その古い残数で上書きされないよう取り直す
@@ -1240,18 +1260,93 @@
         var data = { id: r.claimId, code: String(r.code || ''), name: c.name, store: c.store, expiry: c.expiresOn || null,
           from: c.from || null, imageId: c.imageId || null, at: Date.parse(r.claimedAt) || Date.now(),
           noOrig: r.origImageId === null };
-        // 演出用の待ちは入れず、すぐにシートを下げて券画面を出す（券画面にも「お取りしました」の表示がある）
-        modal.phase = 'done';
-        showBarcode(r.claimId, true, data);
-        hideLayer($('modal'), function () { unfitSheet(); });
-        if (r.replay) toast('先ほどお取りいただいた券を表示しています');
+        if (onScreen) {
+          paintWithOrig(data, true, seq);
+          if (r.replay) toast('先ほどお取りいただいた券を表示しています');
+        } else {
+          // 応答前に券画面を閉じていた場合：券は取れているので「わたしの券」へ案内する
+          if (state.view === 'shelf') renderShelf(true);
+          toast('お取りしました。「わたしの券」から開けます');
+        }
         return;
       }
-      modal.error = r.code || 'error';
-      if (r.code === 'limit') modal.limit = r.limit || null;
       if (typeof r.remaining === 'number') setRemaining(typeId, r.remaining);
-      renderModal();
-    }, function () { modal.busy = false; modal.error = 'network'; renderModal(); });
+      var code = r.code || 'error';
+      if (onScreen) paintClaimFailed(it, code, r.limit || null);
+      else {
+        if (state.view === 'shelf') renderShelf(true);
+        toast('お取りできませんでした（' + claimFailText(code, r.limit || null)[0] + '）');
+      }
+    }, function () {
+      claimFlight = null;
+      modal.busy = false;
+      if (seq === bcSeq && !$('barcode').hidden) paintClaimFailed(it, 'network', null);
+      else toast('通信が途切れたため、お取りできませんでした。もう一度お試しください');
+    });
+  }
+
+  // もらうの応答待ち（claim 送信中）。重ねて別の「もらう」を送らせない
+  var claimFlight = null;
+
+  // 失敗理由の見出しと説明
+  function claimFailText(code, limit) {
+    switch (code) {
+      case 'sold_out': return ['先に取られました', 'ひと足先にほかの方がお取りになり、この券はなくなりました。棚にほかの券があればそちらをお選びください。'];
+      case 'expired': return ['期限が切れています', 'この券は使用期限を過ぎたため、お渡しできません。'];
+      case 'limit': return ['お一人さまの上限です', 'この券は' + (limit ? 'お一人さま' + limit + '枚までです。' : 'お一人さまの上限があります。') + 'すでに上限までお取りいただいているため、ほかの券があればそちらをお選びください。'];
+      case 'closed': return ['棚はただいま閉じています', '配布期間外のため、お取りいただけません。'];
+      case 'conflict': case 'busy': return ['混み合っていました', 'ほかの方と同時に操作されたため、お渡しできませんでした。まだ残りがあれば、棚からもう一度お試しください。'];
+      case 'network': return ['通信が途切れました', '棚からもう一度お試しください。すでにお取りいただけていた場合は、同じ券が表示されます（2枚取りにはなりません）。'];
+      case 'invalid_name': return ['お名前を確認してください', 'お名前を20文字以内で入れ直して、棚からもう一度お試しください。'];
+      default: return ['お取りできませんでした', '少し時間をおいて、棚からもう一度お試しください。'];
+    }
+  }
+
+  // 券の見出し（券名・店名・期限）。応答待ち・失敗の画面でも一覧データから描く
+  function bcHeadHtml(c) {
+    var dl = daysLabel(c.expiry);
+    return '<div class="bc-head">' + visual(c) + '<div>' +
+        '<h2 class="bc-title">' + esc(c.name) + '</h2>' +
+        '<p class="bc-meta">' + storeBadge(c.store) + '<span>' + esc(expText(c.expiry)) + (c.expiry ? '（' + dl.text + '）' : '') + '</span></p>' +
+      '</div></div>';
+  }
+
+  // 応答待ちの券画面。「お取りしました」やお店向けの案内・棚に戻すボタンは出さない（取れたように見せない）
+  function showClaimPending(it) {
+    var seq = ++bcSeq;
+    bcFresh = true;
+    bcCur = null;
+    $('barcode-body').innerHTML = bcTop(true) + bcHeadHtml(it) +
+      '<div class="orig-box"><div class="orig-loading" role="status"><span class="spinner"></span>取得しています…</div></div>';
+    hydrateImages($('barcode-body'));
+    showLayer($('barcode'));
+    $('barcode').scrollTop = 0;
+    document.body.style.overflow = 'hidden';
+    return seq;
+  }
+
+  // 取れなかったときの券画面
+  function paintClaimFailed(it, code, limit) {
+    var t = claimFailText(code, limit);
+    var neutral = code === 'sold_out' || code === 'expired' || code === 'limit' || code === 'closed';
+    bcCur = null;
+    $('barcode-body').innerHTML = bcTop(true) + bcHeadHtml(it) +
+      '<div class="bc-fail" role="alert"><div class="result' + (neutral ? ' neutral' : '') + '"><h3>' + icon(neutral ? 'info' : 'alert') + 'お取りできませんでした：' + esc(t[0]) + '</h3><p>' + esc(t[1]) + '</p></div>' +
+      '<div class="actions"><button class="btn block" data-closebc>一覧へ戻る</button></div></div>';
+    hydrateImages($('barcode-body'));
+    $('barcode').scrollTop = 0;
+  }
+
+  // 保存済みの名前を変更する（もらう確認シート）
+  function saveModalName() {
+    var inp = $('name-input'); if (!inp) return;
+    var v = (inp.value || '').trim();
+    if (!v) { modal.nameErr = true; renderModal(); var i2 = $('name-input'); if (i2) { i2.value = ''; i2.focus(); } return; }
+    save(K_NAME, v);
+    modal.nameErr = false; modal.editingName = false;
+    renderModal();
+    renderGive();
+    toast('お名前を保存しました');
   }
 
   /* ===================== バーコード（Code128・SVG 描画） ===================== */
@@ -1423,6 +1518,7 @@
   /* ===================== 棚に戻す ===================== */
   var ret = { claimId: null, from: null, busy: false, error: null, info: null };
   function openReturn(claimId, from) {
+    if (retFlight[claimId]) return;
     var info = (state.mine || []).filter(function (x) { return x.id === claimId; })[0] || (bcCur && bcCur.id === claimId ? bcCur : null);
     ret = { claimId: claimId, from: from, busy: false, error: null, info: info };
     renderReturn();
@@ -1449,37 +1545,62 @@
     $('rconfirm-sheet').innerHTML = h;
     hydrateImages($('rconfirm-sheet'));
   }
+  // 送信中の「棚に戻す」（claimId → true）。同じ券を重ねて送らせない
+  var retFlight = {};
+  function itemById(id) { return (state.items || []).filter(function (x) { return x.id === id; })[0] || null; }
+  function bumpRemaining(tid, d) {
+    var it = itemById(tid); if (!it) return;
+    it.remaining = Math.max(0, it.remaining + d);
+    if (state.listState === 'ok') saveSnapshot();
+  }
   function confirmReturn() {
     if (ret.busy) return;
     var claimId = ret.claimId, from = ret.from, info = ret.info;
-    ret.busy = true; ret.error = null; renderReturn();
-    api.giveBack(claimId).then(function (r) {
+    if (retFlight[claimId]) return;
+    retFlight[claimId] = true;
+    ret.busy = true; ret.error = null; renderReturn(); // 閉じるまでの間もボタンは無効
+    // 応答を待たずに画面を更新：わたしの券から消し、一覧の残数を +1
+    var removed = null, removedAt = -1;
+    (state.mine || []).forEach(function (x, i) { if (x.id === claimId) { removed = x; removedAt = i; } });
+    if (removed) state.mine = state.mine.filter(function (x) { return x.id !== claimId; });
+    mineSeq++; // 送信前に出した mine の古い応答で、消した券が戻ってこないようにする
+    var tid = typeIdOfClaim(info);
+    if (tid) bumpRemaining(tid, 1);
+    renderMine(); renderShelf();
+    hideLayer($('rconfirm'), function () {
       ret.busy = false;
-      if (r.ok && typeof r.remaining === 'number') {
-        // 応答の残数で、表示中の一覧と端末スナップショットをその場で更新（続く refreshList で最新化もする）
-        var tid = typeIdOfClaim(info);
-        if (tid && setRemaining(tid, r.remaining)) renderShelf();
+      if (from === 'bc' && !$('barcode').hidden) {
+        bcFresh = false;
+        closeBarcode();
+        switchView('shelf');
+      } else if ($('barcode').hidden) {
+        document.body.style.overflow = '';
       }
+    });
+    toast('棚に戻しました');
+    api.giveBack(claimId).then(function (r) {
+      delete retFlight[claimId];
       if (r.ok || r.code === 'not_found') {
         // not_found＝この端末の券としてはもう残っていない（別の画面で戻し済み等）。一覧を取り直して合わせる
         dropOrig(claimId);
-        hideLayer($('rconfirm'), function () {
-          if (from === 'bc' && !$('barcode').hidden) {
-            bcFresh = false;
-            closeBarcode();
-            switchView('shelf');
-          } else if ($('barcode').hidden) {
-            document.body.style.overflow = '';
-          }
-          toast(r.ok ? '棚に戻しました' : 'この券はすでに「わたしの券」にありません');
-          refreshList();
-          refreshMine();
-        });
+        if (r.ok && typeof r.remaining === 'number' && tid && setRemaining(tid, r.remaining)) renderShelf(); // 応答の残数で確定（スナップショットも更新）
+        if (r.code === 'not_found') toast('この券はすでに「わたしの券」にありません');
+        refreshList();
+        refreshMine();
         return;
       }
-      ret.error = r.code || 'error';
-      renderReturn();
-    }, function () { ret.busy = false; ret.error = 'network'; renderReturn(); });
+      rollbackReturn();
+    }, function () { delete retFlight[claimId]; rollbackReturn(); });
+
+    // 失敗：画面を元に戻す
+    function rollbackReturn() {
+      if (removed && state.mine && !state.mine.some(function (x) { return x.id === claimId; })) {
+        state.mine.splice(Math.min(removedAt, state.mine.length), 0, removed);
+      }
+      if (tid) bumpRemaining(tid, -1);
+      renderMine(); renderShelf();
+      toast('戻せませんでした。もう一度お試しください');
+    }
   }
 
   /* ===================== ゆずる（使わないクーポンの受け入れ窓口） ===================== */
@@ -1516,6 +1637,17 @@
   var giveNameErr = false;
   var GIVE_NAME_HINT = '初回だけ入力してください。次回からは不要です。';
   var GIVE_NAME_ERR = 'まずお名前を入力してください';
+  // 保存済みの名前の変更（「ゆずる」の登録者表示）
+  var giveRename = { on: false, err: false };
+  function saveGiveName() {
+    var inp = $('give-rename'); if (!inp) return;
+    var v = (inp.value || '').trim();
+    if (!v) { giveRename.err = true; inp.value = ''; renderGive(); var i2 = $('give-rename'); if (i2) i2.focus(); return; }
+    save(K_NAME, v);
+    giveRename = { on: false, err: false };
+    renderGive();
+    toast('お名前を保存しました');
+  }
 
   function dropHtml(disabled) {
     // 入力要素を領域全体にかぶせ、タップが label を介さず直接 input に当たるようにする
@@ -1531,9 +1663,20 @@
     if (!CONFIGURED) { body.innerHTML = PREPARING; return; }
     var name = load(K_NAME, '');
     var h = '<p class="lead">使わない引き換えクーポンのスクリーンショットを1枚アップしてください。券名や期限、バーコードは自動で読み取ります。</p>';
-    var giverLine = name
-      ? '<p class="giver-line">' + icon('user') + '<span>登録者：' + esc(name) + ' さん（いつものお名前を自動で添えます）</span></p>'
-      : '';
+    if (!name) giveRename.on = false;
+    var giverLine = '';
+    if (name && giveRename.on) {
+      // 再描画（一覧の更新など）で入力途中の文字が消えないよう、表示中の値を引き継ぐ
+      var curIn = $('give-rename');
+      var val = curIn ? curIn.value : name;
+      giverLine = '<div class="field"><label for="give-rename">お名前</label><div class="name-edit">' +
+        '<input id="give-rename" type="text" autocomplete="nickname" maxlength="20" placeholder="例：たろう" value="' + esc(val) + '">' +
+        '<button class="btn ghost" data-giverenamesave>保存</button></div>' +
+        (giveRename.err ? '<p class="err" role="alert">お名前を入れてください</p>' : '<p class="hint">ニックネームで構いません。</p>') + '</div>';
+    } else if (name) {
+      giverLine = '<p class="giver-line">' + icon('user') + '<span>登録者：' + esc(name) + ' さん（いつものお名前を自動で添えます）</span>' +
+        (intake.phase === 'sending' ? '' : '<button class="linkbtn" data-giverename>変更</button>') + '</p>';
+    }
 
     if (intake.phase === 'idle' || intake.phase === 'error') {
       if (!name) {
@@ -1667,6 +1810,13 @@
     if (el.dataset.showretry) { showBarcode(el.dataset.showretry, false); return; }
     if (el.hasAttribute('data-confirm')) { confirmClaim(); return; }
     if (el.hasAttribute('data-close')) { closeModal(); return; }
+    if (el.hasAttribute('data-savename')) { saveModalName(); return; }
+    if (el.hasAttribute('data-giverename')) {
+      giveRename = { on: true, err: false }; renderGive();
+      var gr = $('give-rename'); if (gr) { gr.focus(); gr.select(); }
+      return;
+    }
+    if (el.hasAttribute('data-giverenamesave')) { saveGiveName(); return; }
     if (el.hasAttribute('data-editname')) { modal.editingName = true; renderModal(); var i = $('name-input'); if (i) { i.focus(); i.select(); } return; }
     if (el.hasAttribute('data-closebc')) { closeBarcode(); return; }
     if (el.hasAttribute('data-zoom')) { openZoom(); return; }
@@ -1700,7 +1850,13 @@
   $('rconfirm').addEventListener('click', function (ev) { if (ev.target === $('rconfirm')) closeReturn(); });
   // 拡大画像はどこをタップしても閉じる（ピンチ操作は click にならない）
   $('zoom').addEventListener('click', function (ev) { if (ev.target.id === 'zoom-img' || ev.target === $('zoom')) closeZoom(); });
-  $('sheet').addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && ev.target.id === 'name-input') { ev.preventDefault(); confirmClaim(); } });
+  // Enter：初回入力は「もらう」、保存済みの名前を変更中は「保存」
+  $('sheet').addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && ev.target.id === 'name-input') { ev.preventDefault(); if (load(K_NAME, '')) saveModalName(); else confirmClaim(); }
+  });
+  $('give-body').addEventListener('keydown', function (ev) {
+    if (ev.key === 'Enter' && ev.target.id === 'give-rename') { ev.preventDefault(); saveGiveName(); }
+  });
   document.addEventListener('keydown', function (ev) {
     if (ev.key !== 'Escape') return;
     if (!$('zoom').hidden) closeZoom();
