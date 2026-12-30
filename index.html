@@ -36,7 +36,8 @@
     --radius: 12px;
     --tap: 48px;
     --stub: 92px;
-    --ease: cubic-bezier(.2,.8,.2,1);
+    --ease: cubic-bezier(.22,1,.36,1);
+    --ease-spring: cubic-bezier(.34,1.3,.64,1);
     /* 店の色（バッジ用） */
     --seven-o: #f08a24; --seven-g: #0d8a4f; --seven-r: #e0262b;
     --fami-g: #16a34a;  --fami-b: #1f6fd1;
@@ -83,7 +84,7 @@
     flex: 1 1 auto; min-width: 0; white-space: nowrap; min-height: var(--tap); border: 0; background: none; padding: 0 8px;
     border-bottom: 3px solid transparent; color: var(--sub); font-weight: 700; cursor: pointer;
     display: flex; align-items: center; justify-content: flex-start; gap: 8px;
-    transition: color .15s, border-color .2s;
+    transition: color .15s var(--ease), border-color .25s var(--ease);
   }
   .tab[aria-selected="true"] { color: var(--navy); border-bottom-color: var(--amber); }
   .tab .count { font-size: 12px; font-weight: 700; min-width: 24px; height: 24px; padding: 0 8px; border-radius: 12px; background: var(--navy); color: #fff; display: inline-flex; align-items: center; justify-content: center; }
@@ -117,7 +118,7 @@
     flex: none; white-space: nowrap; min-height: 40px; padding: 0 16px; border-radius: 20px; border: 1px solid var(--line-strong);
     background: var(--surface); color: var(--text); font-size: 14px; font-weight: 600; cursor: pointer;
     display: inline-flex; align-items: center; gap: 8px;
-    transition: background-color .15s, color .15s, border-color .15s, transform .12s;
+    transition: background-color .15s var(--ease), color .15s var(--ease), border-color .15s var(--ease), transform .12s var(--ease);
   }
   .chip:active { transform: scale(.96); }
   .chip[aria-pressed="true"] { background: var(--navy); border-color: var(--navy); color: #fff; }
@@ -125,6 +126,9 @@
 
   /* ===== 券（チケット形） ===== */
   .list { display: flex; flex-direction: column; gap: 16px; }
+  /* 初回表示・店の絞り込み時だけ（JS が .enter と --i を付ける）、カードが上から順に少しずつずれて現れる */
+  .list.enter .ticket { animation: cardIn .5s var(--ease) both; animation-delay: calc(var(--i, 0) * 50ms); }
+  @keyframes cardIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
   .ticket {
     position: relative; display: flex; min-height: 152px;
     background: var(--surface); border-radius: var(--radius); overflow: hidden;
@@ -143,7 +147,7 @@
     display: flex; align-items: center; justify-content: center;
     border-right: 2px dashed rgba(60,45,20,.22);
   }
-  .stub .can { width: 54px; height: auto; display: block; transition: filter .3s, opacity .3s; }
+  .stub .can { width: 54px; height: auto; display: block; transition: filter .3s var(--ease), opacity .3s var(--ease); }
   .tbody { flex: 1; min-width: 0; padding: 16px 16px 16px 16px; display: flex; flex-direction: column; }
   .card-title { font-size: 16px; font-weight: 700; margin: 8px 0 8px; color: var(--text); line-height: 1.4; overflow-wrap: anywhere; } /* 省略せず全文を折り返す */
   .meta-row { display: flex; align-items: center; gap: 8px; min-height: 24px; font-size: 13px; color: var(--sub); flex-wrap: wrap; }
@@ -157,7 +161,7 @@
   .stock .num.roll .reel { display: flex; flex-direction: column; animation: reel .55s var(--ease) .15s both; }
   .stock .num.roll .reel span:first-child { color: var(--mute); }
   @keyframes reel { from { transform: translateY(0); } to { transform: translateY(-50%); } }
-  .ticket.hl { animation: hl 1.2s ease; }
+  .ticket.hl { animation: hl 1.2s var(--ease); }
   @keyframes hl { 0%, 100% { box-shadow: 0 1px 2px rgba(60,45,20,.08), 0 4px 12px rgba(60,45,20,.06); } 25% { box-shadow: 0 0 0 3px var(--amber), 0 4px 12px rgba(60,45,20,.1); } }
   .status-label { font-size: 13px; font-weight: 700; color: var(--mute); }
 
@@ -181,9 +185,9 @@
     background: var(--navy); color: #fff; font-weight: 800; cursor: pointer; letter-spacing: .04em;
     display: inline-flex; align-items: center; justify-content: center; gap: 8px;
     box-shadow: 0 2px 0 #0f1629;
-    transition: transform .1s ease, box-shadow .1s ease, background-color .15s, opacity .15s;
+    transition: transform .16s var(--ease), box-shadow .16s var(--ease), background-color .15s var(--ease), opacity .15s var(--ease);
   }
-  .btn:active:not(:disabled) { transform: translateY(2px) scale(.98); box-shadow: 0 0 0 #0f1629; }
+  .btn:active:not(:disabled) { transform: translateY(2px) scale(.97); box-shadow: 0 0 0 #0f1629; }
   .btn.ghost { background: var(--surface); color: var(--text); border-color: var(--line-strong); box-shadow: 0 2px 0 var(--line); }
   .btn.ghost:active:not(:disabled) { box-shadow: 0 0 0 var(--line); }
   .btn.block { width: 100%; }
@@ -219,7 +223,7 @@
   .bc-guide p.bc-keep { font-weight: 700; }
 
   /* ===== モーダル ===== */
-  .overlay { position: fixed; inset: 0; z-index: 20; background: rgba(20,22,30,.5); display: flex; align-items: flex-end; justify-content: center; opacity: 0; transition: opacity .2s ease; }
+  .overlay { position: fixed; inset: 0; z-index: 20; background: rgba(20,22,30,.5); display: flex; align-items: flex-end; justify-content: center; opacity: 0; transition: opacity .2s var(--ease); }
   .overlay[hidden] { display: none; }
   .overlay.is-open { opacity: 1; }
   .sheet {
@@ -227,7 +231,7 @@
     padding: 8px 16px calc(24px + env(safe-area-inset-bottom));
     max-height: 92vh;
     overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
-    transform: translateY(32px); transition: transform .24s var(--ease);
+    transform: translateY(32px); transition: transform .32s var(--ease-spring);
   }
   /* 高さは 100dvh 基準。visualViewport が使える端末では JS が --vvh（キーボードを除いた見えている高さ）を入れる */
   @supports (height: 100dvh) { .sheet { max-height: calc(100dvh - 32px); } }
@@ -250,7 +254,7 @@
   .field label { display: block; font-size: 14px; font-weight: 700; margin: 0 0 8px; }
   .field input {
     width: 100%; min-height: var(--tap); padding: 0 16px; font-size: 16px; border: 1px solid var(--line-strong);
-    border-radius: 10px; background: #fff; color: var(--text); transition: border-color .15s, box-shadow .15s;
+    border-radius: 10px; background: #fff; color: var(--text); transition: border-color .15s var(--ease), box-shadow .15s var(--ease);
   }
   .field input:focus { outline: none; border-color: var(--navy); box-shadow: 0 0 0 3px rgba(30,42,70,.15); }
   .field .hint { font-size: 12px; color: var(--mute); margin: 8px 0 0; }
@@ -280,14 +284,14 @@
   .success h2 { margin: 16px 0 8px; font-size: 20px; }
   .success p { margin: 0; font-size: 14px; color: var(--sub); }
   .check-anim { width: 72px; height: 72px; display: block; margin: 0 auto; }
-  .check-anim .c { fill: none; stroke: var(--ok); stroke-width: 3; stroke-dasharray: 151; stroke-dashoffset: 151; animation: draw .4s ease-out forwards; transform-origin: center; }
+  .check-anim .c { fill: none; stroke: var(--ok); stroke-width: 3; stroke-dasharray: 151; stroke-dashoffset: 151; animation: draw .4s var(--ease) forwards; transform-origin: center; }
   .check-anim .f { fill: var(--ok); transform-origin: 26px 26px; transform: scale(0); animation: fillIn .25s var(--ease) .35s forwards; }
-  .check-anim .k { fill: none; stroke: #fff; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 34; stroke-dashoffset: 34; animation: draw .25s ease-out .5s forwards; }
+  .check-anim .k { fill: none; stroke: #fff; stroke-width: 4; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 34; stroke-dashoffset: 34; animation: draw .25s var(--ease) .5s forwards; }
   @keyframes draw { to { stroke-dashoffset: 0; } }
   @keyframes fillIn { to { transform: scale(1); } }
 
   /* ===== バーコード画面（常に白背景・黒バー） ===== */
-  .barcode-screen { position: fixed; inset: 0; z-index: 30; background: #fff; color: #000; overflow-y: auto; opacity: 0; transform: translateY(24px); transition: opacity .22s ease, transform .26s var(--ease); }
+  .barcode-screen { position: fixed; inset: 0; z-index: 30; background: #fff; color: #000; overflow-y: auto; opacity: 0; transform: translateY(24px); transition: opacity .22s var(--ease), transform .3s var(--ease); }
   .barcode-screen[hidden] { display: none; }
   .barcode-screen.is-open { opacity: 1; transform: none; }
   .barcode-screen { overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
@@ -367,7 +371,7 @@
     position: relative; overflow: hidden;
     width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; text-align: center;
     min-height: 220px; padding: 24px 16px; border: 2px dashed var(--line-strong); border-radius: 16px;
-    background: var(--surface); cursor: pointer; transition: border-color .15s, background-color .15s, transform .12s;
+    background: var(--surface); cursor: pointer; transition: border-color .15s var(--ease), background-color .15s var(--ease), transform .12s var(--ease);
   }
   .drop:active { transform: scale(.99); }
   .drop:focus-within { border-color: var(--navy); box-shadow: 0 0 0 3px rgba(30,42,70,.15); }
@@ -842,6 +846,7 @@
   /* ===================== 表示状態 ===================== */
   // roll: 残り個数の変化（棚に戻った時に数字が減る動きで見せる）
   var state = { view: 'shelf', store: 'すべて', items: null, listState: 'loading', roll: null, mine: null, mineState: 'loading', mineCount: null, gives: [] };
+  var shelfEnter = true; // 棚カードのスタッガード登場を効かせる場面の印（初回表示と店の絞り込み時だけ。それ以外の再描画では立て直さない）
 
   function itemOf(id) { return (state.items || []).filter(function (x) { return x.id === id; })[0]; }
   // 店バッジ＋（ゆずられた券なら）出所タグ
@@ -923,6 +928,7 @@
       body.innerHTML = '<div class="state view-in"><h2>' + icon('info') + 'いま棚に券はありません</h2><p>次の券が並ぶまでお待ちください。</p></div>';
       return;
     }
+    var enter = shelfEnter && !REDUCED; shelfEnter = false; // スタッガード登場はこの描画で使い切る
     var items = state.items.filter(function (it) { return state.store === 'すべて' || it.store === state.store; });
     // 期限が近い順。取れるものを先に、配布終了・期限切れは下にまとめる
     items.sort(function (a, b) {
@@ -938,6 +944,13 @@
       return;
     }
     body.innerHTML = '<div class="list">' + items.map(function (it) { return cardHtml(it, roll); }).join('') + '</div>';
+    if (enter) {
+      var listEl = body.querySelector('.list');
+      if (listEl) {
+        listEl.classList.add('enter');
+        for (var ci = 0; ci < listEl.children.length; ci++) listEl.children[ci].style.setProperty('--i', Math.min(ci, 11));
+      }
+    }
     hydrateImages(body);
     if (roll) {
       var card = body.querySelector('[data-id="' + roll.id + '"]');
@@ -1804,7 +1817,7 @@
     }
     var el = ev.target.closest('button'); if (!el) return;
     if (el.dataset.view) { switchView(el.dataset.view); return; }
-    if (el.dataset.store) { state.store = el.dataset.store; renderChips(); renderShelf(); return; }
+    if (el.dataset.store) { state.store = el.dataset.store; shelfEnter = true; renderChips(); renderShelf(); return; }
     if (el.dataset.claim) { openModal(el.dataset.claim); return; }
     if (el.dataset.show) { showBarcode(el.dataset.show, false); return; }
     if (el.dataset.showretry) { showBarcode(el.dataset.showretry, false); return; }
